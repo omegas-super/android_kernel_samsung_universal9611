@@ -1,0 +1,66 @@
+name: Build M31 perf2 kernel (AnyKernel3)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ m31-perf ]
+    paths:
+      - '.github/workflows/**'
+      - 'arch/arm64/**'
+      - 'drivers/**'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison build-essential flex libssl-dev libelf-dev zip unzip python3 curl git lz4 device-tree-compiler
+
+      - name: Toolchain
+        run: |
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/tc"
+          URL=$(curl -s https://api.github.com/repos/WeebX/clang/releases/latest | grep -o 'https://[^"]*linux-x86_64[^"]*\.tar\.gz' | head -1)
+          echo "weebx url: $URL"
+          if [ -n "$URL" ]; then
+            curl -sL "$URL" -o /tmp/clang.tar.gz && tar -xf /tmp/clang.tar.gz -C "$GITHUB_WORKSPACE/tc" --strip-components=1 || true
+          fi
+          if [ ! -x "$GITHUB_WORKSPACE/tc/bin/clang" ]; then
+            echo 'WeebX unavailable, falling back to distro llvm'
+            sudo apt-get install -y -qq clang lld llvm
+            mkdir -p "$GITHUB_WORKSPACE/tc/bin"
+            for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip llvm-as; do
+              p=$(command -v "$t" || true)
+              [ -n "$p" ] && ln -sfn "$p" "$GITHUB_WORKSPACE/tc/bin/$t"
+            done
+          fi
+          ln -sfn "$GITHUB_WORKSPACE/tc" "$GITHUB_WORKSPACE/toolchain"
+          "$GITHUB_WORKSPACE/toolchain/bin/clang" --version | head -2
+
+      - name: Build kernel
+        run: |
+          export PATH="$GITHUB_WORKSPACE/tc/bin:$PATH"
+          python3 build_kernel.py --target m31 --allow-dirty
+
+      - name: Show result
+        run: |
+          ls -la out/arch/arm64/boot/ 2>/dev/null || true
+          sha256sum out/arch/arm64/boot/Image out/arch/arm64/boot/exynos9611.dtb 2>/dev/null || true
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: Everline-perf2-m31-AK3
+          path: |
+            out/*.zip
+            out/arch/arm64/boot/Image
+            out/arch/arm64/boot/exynos9611.dtb
+          if-no-files-found: warn
